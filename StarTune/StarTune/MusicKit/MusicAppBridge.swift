@@ -45,12 +45,12 @@ final class MusicAppBridge {
         if application "Music" is not running then return "stopped"
         tell application "Music"
             try
-                set st to "stopped"
-                if player state is playing then set st to "playing"
-                if player state is paused then set st to "paused"
-                if st is "stopped" then return "stopped"
+                set playerStatus to "stopped"
+                if player state is playing then set playerStatus to "playing"
+                if player state is paused then set playerStatus to "paused"
+                if playerStatus is "stopped" then return "stopped"
                 set t to current track
-                return st & sep & (name of t) & sep & (artist of t) & sep & (album of t)
+                return playerStatus & sep & (name of t) & sep & (artist of t) & sep & (album of t)
             on error errMsg number errNum
                 return "error" & sep & errNum & sep & errMsg
             end try
