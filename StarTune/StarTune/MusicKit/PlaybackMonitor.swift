@@ -21,6 +21,10 @@ final class PlaybackMonitor: ObservableObject {
     @Published private(set) var currentSong: Song?
     @Published private(set) var isFavorited = false
     @Published private(set) var isLookingUp = false
+    /// Die Katalogsuche ist an Netz oder Timeout gescheitert (nicht zu verwechseln mit „kein Treffer“).
+    @Published private(set) var lookupFailed = false
+    /// Automation für Musik wurde verweigert.
+    @Published private(set) var automationDenied = false
     /// Wird nach erfolgreichem Favorisieren kurz `true` (Häkchen im Menüleisten-Symbol).
     @Published private(set) var showsConfirmation = false
 
@@ -33,6 +37,9 @@ final class PlaybackMonitor: ObservableObject {
     private let favoritesService = FavoritesService()
     private var timer: Timer?
     private var lookupTask: Task<Void, Never>?
+    private var tickInFlight = false
+    private var lastLookupStart = Date.distantPast
+    private static let retryInterval: TimeInterval = 15
     private var confirmationTask: Task<Void, Never>?
     private var wasAuthorized = MusicAuthorization.currentStatus == .authorized
 
@@ -59,6 +66,12 @@ final class PlaybackMonitor: ObservableObject {
         }
     }
 
+    /// Neuer Versuch nach einer gescheiterten Suche, z. B. beim Öffnen des Fensters.
+    func retryLookupIfNeeded() {
+        guard lookupFailed, !isLookingUp, let track else { return }
+        startLookup(for: track)
+    }
+
     /// Setzt den Favoritenstatus nach Hinzufügen oder Entfernen.
     func setFavorited(_ value: Bool) {
         isFavorited = value
@@ -75,7 +88,21 @@ final class PlaybackMonitor: ObservableObject {
     // MARK: - Tick
 
     private func tick() {
-        let snapshot = bridge.snapshot()
+        guard !tickInFlight else { return }
+        tickInFlight = true
+        Task { [weak self] in
+            guard let self else { return }
+            let snapshot = await bridge.snapshot()
+            tickInFlight = false
+            apply(snapshot)
+        }
+    }
+
+    private func apply(_ snapshot: NowPlayingSnapshot) {
+        if snapshot.automationDenied != automationDenied {
+            Self.logger.info("Automation denied: \(snapshot.automationDenied, privacy: .public)")
+            automationDenied = snapshot.automationDenied
+        }
 
         if snapshot.state != playerState {
             Self.logger.info("Player state: \(String(describing: snapshot.state), privacy: .public)")
@@ -96,6 +123,9 @@ final class PlaybackMonitor: ObservableObject {
             startLookup(for: newTrack)
         } else if authorizationChanged {
             startLookup(for: newTrack)
+        } else if lookupFailed, !isLookingUp,
+                  Date.now.timeIntervalSince(lastLookupStart) >= Self.retryInterval {
+            startLookup(for: newTrack)
         }
     }
 
@@ -106,6 +136,7 @@ final class PlaybackMonitor: ObservableObject {
         currentSong = nil
         isFavorited = false
         isLookingUp = false
+        lookupFailed = false
     }
 
     // MARK: - Katalogsuche
@@ -114,13 +145,15 @@ final class PlaybackMonitor: ObservableObject {
         lookupTask?.cancel()
         currentSong = nil
         isFavorited = false
+        lookupFailed = false
 
-        guard MusicAuthorization.currentStatus == .authorized else {
+        guard !track.isStream, MusicAuthorization.currentStatus == .authorized else {
             isLookingUp = false
             return
         }
 
         isLookingUp = true
+        lastLookupStart = .now
         lookupTask = Task { [weak self] in
             await self?.lookUp(track)
         }
@@ -129,6 +162,7 @@ final class PlaybackMonitor: ObservableObject {
     private func lookUp(_ lookedUpTrack: NowPlayingTrack) async {
         var song: Song?
         var favorited = false
+        var failed = false
         do {
             var request = MusicCatalogSearchRequest(
                 term: "\(lookedUpTrack.title) \(lookedUpTrack.artist)",
@@ -141,6 +175,7 @@ final class PlaybackMonitor: ObservableObject {
                 favorited = await favoritesService.isFavorited(song: song)
             }
         } catch {
+            failed = true
             Self.logger.error("Catalog search failed: \(error.localizedDescription, privacy: .public)")
         }
 
@@ -148,29 +183,36 @@ final class PlaybackMonitor: ObservableObject {
         guard !Task.isCancelled, track == lookedUpTrack else { return }
         currentSong = song
         isFavorited = favorited
+        lookupFailed = failed
         isLookingUp = false
     }
 
     // MARK: - Abgleich
 
-    /// Titel muss passen, bei bekanntem Künstler auch dieser. Album-Gleichheit entscheidet nur bei Gleichstand.
+    /// Grundtitel muss exakt passen (Zusätze in Klammern und nach „ - “ zählen nicht). Bei bekanntem Künstler
+    /// muss auch er passen (gleich oder enthalten, wegen Features), sonst muss das Album passen.
+    /// Gleichstand entscheiden Album, dann der exakte Volltitel.
     private static func bestMatch(in songs: MusicItemCollection<Song>, for track: NowPlayingTrack) -> Song? {
-        let title = normalize(track.title)
+        let baseTitle = baseName(track.title)
         let artist = normalize(track.artist)
-        let album = normalize(track.album)
+        let album = baseName(track.album)
 
         var best: (song: Song, score: Int)?
         for song in songs {
-            let songTitle = normalize(song.title)
-            guard matches(songTitle, title) else { continue }
+            guard !baseTitle.isEmpty, baseName(song.title) == baseTitle else { continue }
 
-            let songArtist = normalize(song.artistName)
-            if !artist.isEmpty, !matches(songArtist, artist) { continue }
+            let albumMatches = !album.isEmpty && song.albumTitle.map { baseName($0) == album } == true
+
+            if artist.isEmpty {
+                guard albumMatches else { continue }
+            } else {
+                let songArtist = normalize(song.artistName)
+                guard !songArtist.isEmpty, songArtist == artist || songArtist.contains(artist) || artist.contains(songArtist) else { continue }
+            }
 
             var score = 0
-            if songTitle == title { score += 2 }
-            if !artist.isEmpty, songArtist == artist { score += 2 }
-            if !album.isEmpty, let songAlbum = song.albumTitle, normalize(songAlbum) == album { score += 1 }
+            if albumMatches { score += 2 }
+            if normalize(song.title) == normalize(track.title) { score += 1 }
 
             if best == nil || score > best!.score {
                 best = (song, score)
@@ -179,13 +221,26 @@ final class PlaybackMonitor: ObservableObject {
         return best?.song
     }
 
-    /// Gleich oder einer enthält den anderen (z. B. „ – Remastered“).
-    private static func matches(_ a: String, _ b: String) -> Bool {
-        !a.isEmpty && !b.isEmpty && (a == b || a.contains(b) || b.contains(a))
+    /// Titel ohne Klammer-Zusätze und ohne Anhang nach „ - “/„ – “/„ — “, normalisiert.
+    private static func baseName(_ text: String) -> String {
+        var result = text.replacingOccurrences(of: #"\([^)]*\)|\[[^\]]*\]"#, with: " ", options: .regularExpression)
+        for separator in [" - ", " – ", " — "] {
+            if let range = result.range(of: separator) {
+                result = String(result[..<range.lowerBound])
+            }
+        }
+        let base = normalize(result)
+        return base.isEmpty ? normalize(text) : base
     }
 
+    /// Kleinbuchstaben, ohne Akzente, einheitliche Apostrophe, „&“ = „and“, einfache Leerzeichen.
     private static func normalize(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "’", with: "'")
+            .replacingOccurrences(of: "‘", with: "'")
+            .replacingOccurrences(of: "ʼ", with: "'")
+            .replacingOccurrences(of: "&", with: " and ")
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
     }
 }

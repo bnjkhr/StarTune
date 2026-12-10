@@ -270,6 +270,61 @@
           }
         }
       }
+    },
+    "Access to Music Is Missing": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zugriff auf Musik fehlt"
+          }
+        }
+      }
+    },
+    "Allow StarTune to control Music in System Settings under Automation.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erlaube StarTune in den Systemeinstellungen unter Automation, Musik zu steuern."
+          }
+        }
+      }
+    },
+    "Apple Music isn’t reachable right now.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music ist gerade nicht erreichbar."
+          }
+        }
+      }
+    },
+    "Radio stations can’t be favorited.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radiosender lassen sich nicht favorisieren."
+          }
+        }
+      }
+    },
+    "Radio": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radio"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

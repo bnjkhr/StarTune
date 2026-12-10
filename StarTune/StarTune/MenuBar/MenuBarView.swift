@@ -36,8 +36,13 @@ struct MenuBarView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var favoritesService = FavoritesService()
-    @State private var isProcessing = false
+    /// Der Titel, für den gerade eine Anfrage läuft. Wechselt der Titel, gilt der Knopf wieder als frei.
+    @State private var processingTrack: NowPlayingTrack?
     @State private var errorMessage: String?
+
+    private var isProcessing: Bool {
+        processingTrack != nil && processingTrack == playbackMonitor.track
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -50,9 +55,9 @@ struct MenuBarView: View {
         }
         .padding(14)
         .frame(width: 300)
-        .onAppear { musicKitManager.refreshAuthorizationStatus() }
+        .onAppear(perform: refreshOnOpen)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            musicKitManager.refreshAuthorizationStatus()
+            refreshOnOpen()
         }
         .onChange(of: playbackMonitor.track) {
             errorMessage = nil
@@ -61,7 +66,15 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private var content: some View {
-        if !musicKitManager.isAuthorized {
+        if playbackMonitor.automationDenied {
+            permissionState(
+                title: "Access to Music Is Missing",
+                message: "Allow StarTune to control Music in System Settings under Automation.",
+                buttonTitle: "Open System Settings"
+            ) {
+                openSystemSettings("Privacy_Automation")
+            }
+        } else if !musicKitManager.isAuthorized {
             accessMissing
         } else if let track = playbackMonitor.track {
             nowPlaying(track)
@@ -72,29 +85,55 @@ struct MenuBarView: View {
 
     // MARK: - Zustände
 
+    @ViewBuilder
     private var accessMissing: some View {
-        let canAsk = musicKitManager.authorizationStatus == .notDetermined
-        return VStack(spacing: 14) {
-            placeholder(
-                symbol: "star",
+        switch musicKitManager.authorizationStatus {
+        case .notDetermined:
+            permissionState(
                 title: "Access to Apple Music Is Missing",
-                message: "Without access, StarTune can’t add songs to your favorites."
-            )
-            Button {
-                if canAsk {
-                    Task {
-                        await musicKitManager.requestAuthorization()
-                        playbackMonitor.refreshCurrentTrack()
-                    }
-                } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Media") {
-                    openURL(url)
+                message: "Without access, StarTune can’t add songs to your favorites.",
+                buttonTitle: "Allow Access"
+            ) {
+                Task {
+                    await musicKitManager.requestAuthorization()
+                    playbackMonitor.refreshCurrentTrack()
                 }
-            } label: {
-                Text(canAsk ? "Allow Access" : "Open System Settings")
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+        case .restricted:
+            // Durch Einschränkungen gesperrt: der Nutzer kann hier nichts ändern, also kein Knopf.
+            permissionState(
+                title: "Access to Apple Music Is Missing",
+                message: "Without access, StarTune can’t add songs to your favorites.",
+                buttonTitle: nil,
+                action: {}
+            )
+        default:
+            permissionState(
+                title: "Access to Apple Music Is Missing",
+                message: "Without access, StarTune can’t add songs to your favorites.",
+                buttonTitle: "Open System Settings"
+            ) {
+                openSystemSettings("Privacy_Media")
+            }
+        }
+    }
+
+    private func permissionState(
+        title: LocalizedStringKey,
+        message: LocalizedStringKey,
+        buttonTitle: LocalizedStringKey?,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 14) {
+            placeholder(symbol: "star", title: title, message: message)
+            if let buttonTitle {
+                Button(action: action) {
+                    Text(buttonTitle)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
         }
     }
 
@@ -139,7 +178,7 @@ struct MenuBarView: View {
             HStack(spacing: 12) {
                 cover
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
+                    Text(track.title.isEmpty ? String(localized: "Radio") : track.title)
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
                     Text([track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -223,13 +262,23 @@ struct MenuBarView: View {
                 .controlSize(.large)
                 .disabled(playbackMonitor.currentSong == nil || isProcessing)
 
-                if playbackMonitor.currentSong == nil && !playbackMonitor.isLookingUp {
-                    Text("Not found in the Apple Music catalog")
+                if let hint = unavailableHint {
+                    Text(hint)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private var unavailableHint: LocalizedStringKey? {
+        if playbackMonitor.track?.isStream == true {
+            return "Radio stations can’t be favorited."
+        }
+        guard playbackMonitor.currentSong == nil, !playbackMonitor.isLookingUp else { return nil }
+        return playbackMonitor.lookupFailed
+            ? "Apple Music isn’t reachable right now."
+            : "Not found in the Apple Music catalog"
     }
 
     private var footer: some View {
@@ -259,9 +308,8 @@ struct MenuBarView: View {
     // MARK: - Aktionen
 
     private func update(adding: Bool) {
-        guard let song = playbackMonitor.currentSong else { return }
-        let track = playbackMonitor.track
-        isProcessing = true
+        guard let song = playbackMonitor.currentSong, let track = playbackMonitor.track else { return }
+        processingTrack = track
         errorMessage = nil
 
         Task {
@@ -271,6 +319,7 @@ struct MenuBarView: View {
                 } else {
                     try await favoritesService.removeFromFavorites(song: song)
                 }
+                // Ein Ergebnis für einen inzwischen gewechselten Titel darf den neuen nicht berühren.
                 if playbackMonitor.track == track {
                     playbackMonitor.setFavorited(adding)
                 }
@@ -279,7 +328,20 @@ struct MenuBarView: View {
                     errorMessage = error.localizedDescription
                 }
             }
-            isProcessing = false
+            if processingTrack == track {
+                processingTrack = nil
+            }
+        }
+    }
+
+    private func refreshOnOpen() {
+        musicKitManager.refreshAuthorizationStatus()
+        playbackMonitor.retryLookupIfNeeded()
+    }
+
+    private func openSystemSettings(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+            openURL(url)
         }
     }
 

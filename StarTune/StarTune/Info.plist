@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>StarTune MenuBar</string>
+	<string>StarTune</string>
 	<key>CFBundleExecutable</key>
 	<string>StarTune</string>
 	<key>CFBundleIdentifier</key>
