@@ -5,160 +5,105 @@
 //  Created on 2025-10-24.
 //
 
-import Combine
 import Foundation
-import MusicKit
-import ScriptingBridge
+import OSLog
 
-/// Bridge zur Music.app via ScriptingBridge
-/// Diese Klasse ermöglicht den Zugriff auf den aktuell spielenden Song der System Music.app
-@MainActor
-class MusicAppBridge: ObservableObject {
-    @Published var currentTrackName: String?
-    @Published var currentArtist: String?
-    @Published var isPlaying = false
+/// Wiedergabezustand von Music.app. „Nicht gestartet“ zählt als `stopped`.
+enum PlayerState: Equatable {
+    case playing
+    case paused
+    case stopped
+}
 
-    private var musicApp: SBApplication?
+/// Der Titel, den Music.app gerade geladen hat (Angaben aus Music.app, nicht aus dem Katalog).
+struct NowPlayingTrack: Equatable {
+    let title: String
+    let artist: String
+    let album: String
+}
 
-    init() {
-        print("🎵 MusicAppBridge initializing...")
-        // Verbindung zur Music.app herstellen
-        if let app = SBApplication(bundleIdentifier: "com.apple.Music") {
-            self.musicApp = app
-            print("✅ Connected to Music.app")
-        } else {
-            print("⚠️ Could not connect to Music.app")
+/// Momentaufnahme aus Music.app.
+struct NowPlayingSnapshot: Equatable {
+    let state: PlayerState
+    let track: NowPlayingTrack?
+
+    static let stopped = NowPlayingSnapshot(state: .stopped, track: nil)
+}
+
+/// Liest per AppleScript, was Music.app gerade abspielt.
+final class MusicAppBridge {
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.benkohler.StarTune",
+        category: "MusicAppBridge"
+    )
+
+    /// ASCII 31 (Unit Separator) kommt in Titeln praktisch nie vor, anders als `|`.
+    private static let separator = Character(UnicodeScalar(31))
+
+    private static let script = """
+        set sep to character id 31
+        if application "Music" is not running then return "stopped"
+        tell application "Music"
+            try
+                set st to "stopped"
+                if player state is playing then set st to "playing"
+                if player state is paused then set st to "paused"
+                if st is "stopped" then return "stopped"
+                set t to current track
+                return st & sep & (name of t) & sep & (artist of t) & sep & (album of t)
+            on error errMsg number errNum
+                return "error" & sep & errNum & sep & errMsg
+            end try
+        end tell
+        """
+
+    private var lastError: String?
+
+    /// Fragt Music.app ab. Liefert bei Fehlern `.stopped` und loggt jeden neuen Fehler einmal.
+    func snapshot() -> NowPlayingSnapshot {
+        var errorInfo: NSDictionary?
+        guard let script = NSAppleScript(source: Self.script) else {
+            logFailure("Could not create AppleScript object")
+            return .stopped
         }
-    }
+        let output = script.executeAndReturnError(&errorInfo)
 
-    /// Aktualisiert den Playback Status aus Music.app
-    func updatePlaybackState() {
-        guard musicApp != nil else {
-            print("❌ No Music.app connection")
-            isPlaying = false
-            currentTrackName = nil
-            currentArtist = nil
-            return
+        if let errorInfo {
+            let number = errorInfo["NSAppleScriptErrorNumber"] as? Int ?? 0
+            let message = errorInfo["NSAppleScriptErrorMessage"] as? String ?? "unknown"
+            logFailure("AppleScript error \(number): \(message)")
+            return .stopped
         }
 
-        // Direkter Zugriff auf Music.app ohne vorherigen Check
-        // Der "try" Block fängt alle Fehler ab (auch wenn nicht läuft)
-        let script = """
-            tell application "Music"
-                try
-                    if it is running then
-                        if player state is playing then
-                            set trackName to name of current track
-                            set trackArtist to artist of current track
-                            return trackName & "|" & trackArtist & "|playing"
-                        else if player state is paused then
-                            return "||paused"
-                        else
-                            return "||stopped"
-                        end if
-                    else
-                        return "||notrunning"
-                    end if
-                on error errMsg
-                    return "||error:" & errMsg
-                end try
-            end tell
-            """
+        guard let text = output.stringValue else {
+            logFailure("AppleScript returned no text")
+            return .stopped
+        }
 
-        if let result = runAppleScript(script) {
-            print("📝 AppleScript result: '\(result)'")
-
-            let parts = result.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
-
-            if parts.count >= 3 {
-                let name = String(parts[0])
-                let artist = String(parts[1])
-                let state = String(parts[2])
-
-                if state.starts(with: "error:") {
-                    print("❌ AppleScript error in Music.app: \(state)")
-                    isPlaying = false
-                    currentTrackName = nil
-                    currentArtist = nil
-                    return
-                }
-
-                currentTrackName = name.isEmpty ? nil : name
-                currentArtist = artist.isEmpty ? nil : artist
-                isPlaying = (state == "playing")
-
-                if isPlaying {
-                    print("🎵 Now playing: \(name) - \(artist)")
-                } else if state == "paused" {
-                    print("⏸️ Music paused")
-                } else if state == "stopped" {
-                    print("⏹️ Music stopped")
-                } else if state == "notrunning" {
-                    print("ℹ️ Music.app not running")
-                }
-            } else {
-                print("⚠️ Unexpected AppleScript result format: \(result)")
-                isPlaying = false
-                currentTrackName = nil
-                currentArtist = nil
+        let parts = text.split(separator: Self.separator, omittingEmptySubsequences: false).map(String.init)
+        switch parts.first {
+        case "playing", "paused":
+            guard parts.count >= 4, !parts[1].isEmpty else {
+                logFailure("Unexpected AppleScript result with \(parts.count) fields")
+                return .stopped
             }
-        } else {
-            print("❌ AppleScript returned nil")
-            isPlaying = false
-            currentTrackName = nil
-            currentArtist = nil
+            lastError = nil
+            return NowPlayingSnapshot(
+                state: parts[0] == "playing" ? .playing : .paused,
+                track: NowPlayingTrack(title: parts[1], artist: parts[2], album: parts[3])
+            )
+        case "error":
+            logFailure("Music.app error \(parts.dropFirst().joined(separator: ": "))")
+            return .stopped
+        default:
+            lastError = nil
+            return .stopped
         }
     }
 
-    /// Holt die aktuelle Track ID für MusicKit
-    func getCurrentTrackID() -> String? {
-        let script = """
-            tell application "Music"
-                if it is running and player state is playing then
-                    try
-                        get persistent ID of current track
-                    on error
-                        return ""
-                    end try
-                else
-                    return ""
-                end if
-            end tell
-            """
-
-        return runAppleScript(script)
-    }
-
-    /// Führt ein AppleScript aus und gibt das Ergebnis zurück
-    private func runAppleScript(_ source: String) -> String? {
-        var error: NSDictionary?
-
-        if let scriptObject = NSAppleScript(source: source) {
-            let output = scriptObject.executeAndReturnError(&error)
-
-            if let error = error {
-                let errorNumber = error["NSAppleScriptErrorNumber"] as? Int ?? 0
-                let errorMessage = error["NSAppleScriptErrorMessage"] as? String ?? "Unknown error"
-
-                // Log alle Fehler für Debugging
-                print("⚠️ AppleScript Error \(errorNumber): \(errorMessage)")
-
-                return nil
-            }
-
-            return output.stringValue
-        }
-
-        print("❌ Could not create NSAppleScript object")
-        return nil
-    }
-
-    /// Gibt formatierte Track-Info zurück
-    var currentTrackInfo: String? {
-        guard let name = currentTrackName else { return nil }
-        if let artist = currentArtist {
-            return "\(name) - \(artist)"
-        }
-        return name
+    private func logFailure(_ message: String) {
+        guard message != lastError else { return }
+        lastError = message
+        Self.logger.error("\(message, privacy: .public)")
     }
 }

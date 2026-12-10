@@ -5,93 +5,30 @@
 //  Created on 2025-10-24.
 //
 
+import Combine
 import Foundation
 import MusicKit
-import Combine
 
-/// Manager für MusicKit Authorization und Status
+/// Hält den MusicKit-Berechtigungsstatus. Fragt nie von selbst nach, nur auf Anforderung.
 @MainActor
-class MusicKitManager: ObservableObject {
-    @Published var isAuthorized = false
-    @Published var authorizationStatus: MusicAuthorization.Status = .notDetermined
-    @Published var hasAppleMusicSubscription = false
+final class MusicKitManager: ObservableObject {
+    @Published private(set) var authorizationStatus = MusicAuthorization.currentStatus
 
-    // MARK: - Initialization
+    var isAuthorized: Bool { authorizationStatus == .authorized }
 
-    init() {
-        // Aktuellen Authorization Status prüfen
-        updateAuthorizationStatus()
+    /// Liest den aktuellen Status neu (z. B. nachdem der Nutzer in den Systemeinstellungen etwas geändert hat).
+    func refreshAuthorizationStatus() {
+        let current = MusicAuthorization.currentStatus
+        if current != authorizationStatus {
+            authorizationStatus = current
+        }
     }
 
-    // MARK: - Authorization
-
-    /// Fragt User nach MusicKit Berechtigung
-    /// Returns the authorization status
+    /// Zeigt den System-Dialog für die Apple-Music-Berechtigung.
     @discardableResult
     func requestAuthorization() async -> MusicAuthorization.Status {
         let status = await MusicAuthorization.request()
-        updateAuthorizationStatus()
-
-        if status == .authorized {
-            await checkSubscriptionStatus()
-        }
-        
+        refreshAuthorizationStatus()
         return status
-    }
-
-    /// Aktualisiert den internen Authorization Status
-    private func updateAuthorizationStatus() {
-        let currentStatus = MusicAuthorization.currentStatus
-        authorizationStatus = currentStatus
-        isAuthorized = (currentStatus == .authorized)
-    }
-
-    /// Prüft ob User ein Apple Music Abo hat
-    private func checkSubscriptionStatus() async {
-        do {
-            // MusicSubscription Status abfragen
-            let subscription = try await MusicSubscription.current
-            hasAppleMusicSubscription = subscription.canPlayCatalogContent
-        } catch {
-            print("Error checking subscription status: \(error.localizedDescription)")
-            hasAppleMusicSubscription = false
-        }
-    }
-
-    // MARK: - Public Helpers
-
-    /// Prüft ob alle Voraussetzungen erfüllt sind
-    var canUseMusicKit: Bool {
-        return isAuthorized && hasAppleMusicSubscription
-    }
-
-    /// Fehlermeldung falls MusicKit nicht verfügbar
-    var unavailabilityReason: String? {
-        if !isAuthorized {
-            return "Please allow access to Apple Music in Settings"
-        }
-        if !hasAppleMusicSubscription {
-            return "An Apple Music subscription is required"
-        }
-        return nil
-    }
-}
-
-// MARK: - Authorization Status Extension
-
-extension MusicAuthorization.Status {
-    var description: String {
-        switch self {
-        case .notDetermined:
-            return "Not Determined"
-        case .denied:
-            return "Denied"
-        case .restricted:
-            return "Restricted"
-        case .authorized:
-            return "Authorized"
-        @unknown default:
-            return "Unknown"
-        }
     }
 }

@@ -8,222 +8,184 @@
 import Combine
 import Foundation
 import MusicKit
+import OSLog
 
-/// Überwacht den Apple Music Playback Status via Music.app
+/// Beobachtet Music.app und schlägt den laufenden Titel im Apple-Music-Katalog nach.
+///
+/// Die lokale AppleScript-Abfrage läuft alle 2 s. Katalogsuche und Favoritenstatus
+/// laufen nur, wenn sich der Titel ändert (oder die Berechtigung neu dazukommt).
 @MainActor
-class PlaybackMonitor: ObservableObject {
-    @Published var currentSong: Song?
-    @Published var isPlaying = false
-    @Published var playbackTime: TimeInterval = 0
-    @Published var isFavorited = false
+final class PlaybackMonitor: ObservableObject {
+    @Published private(set) var track: NowPlayingTrack?
+    @Published private(set) var playerState: PlayerState = .stopped
+    @Published private(set) var currentSong: Song?
+    @Published private(set) var isFavorited = false
+    @Published private(set) var isLookingUp = false
+    /// Wird nach erfolgreichem Favorisieren kurz `true` (Häkchen im Menüleisten-Symbol).
+    @Published private(set) var showsConfirmation = false
 
-    private var timer: Timer?
-    private let musicBridge = MusicAppBridge()
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.benkohler.StarTune",
+        category: "PlaybackMonitor"
+    )
+
+    private let bridge = MusicAppBridge()
     private let favoritesService = FavoritesService()
+    private var timer: Timer?
+    private var lookupTask: Task<Void, Never>?
+    private var confirmationTask: Task<Void, Never>?
+    private var wasAuthorized = MusicAuthorization.currentStatus == .authorized
 
     // MARK: - Monitoring
 
-    /// Startet das Monitoring des Playback Status
-    /// Note: Monitoring is resilient to errors - continues even if initial state load fails
-    /// Errors are handled gracefully by nested methods
-    func startMonitoring() async {
-        print("🎵 Starting playback monitoring...")
-
-        // Timer für regelmäßige Updates (alle 2 Sekunden)
-        startTimer()
-
-        // Initialen Status laden - resilient to errors
-        await updatePlaybackState()
-        print("✅ Playback monitoring started")
-    }
-
-    /// Stoppt das Monitoring
-    func stopMonitoring() {
-        print("⏹️ Stopping playback monitoring...")
-        timer?.invalidate()
-        timer = nil
-    }
-
-    // MARK: - Private Helpers
-
-    private func startTimer() {
-        print("⏱️ Starting timer (2s interval)...")
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+    func startMonitoring() {
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.updatePlaybackState()
+                self?.tick()
             }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        tick()
+    }
+
+    /// Schlägt den aktuellen Titel erneut nach, z. B. nachdem die Berechtigung erteilt wurde.
+    func refreshCurrentTrack() {
+        wasAuthorized = MusicAuthorization.currentStatus == .authorized
+        if let track {
+            startLookup(for: track)
         }
     }
 
-    private func updatePlaybackState() async {
-        // Status aus Music.app via AppleScript abrufen
-        musicBridge.updatePlaybackState()
-
-        let wasPlaying = isPlaying
-        isPlaying = musicBridge.isPlaying
-
-        // Log nur bei State-Änderung
-        if wasPlaying != isPlaying {
-            print("🔄 Playback state changed: \(isPlaying ? "PLAYING" : "STOPPED")")
-        }
-
-        // Wenn etwas spielt, versuche den Song in MusicKit zu finden
-        // Errors are handled inside findSongInCatalog
-        if isPlaying, let trackName = musicBridge.currentTrackName {
-            await findSongInCatalog(trackName: trackName, artist: musicBridge.currentArtist)
-        } else {
-            if currentSong != nil {
-                print("🚫 No song playing, clearing currentSong")
-            }
-            currentSong = nil
+    /// Setzt den Favoritenstatus nach Hinzufügen oder Entfernen.
+    func setFavorited(_ value: Bool) {
+        isFavorited = value
+        guard value else { return }
+        confirmationTask?.cancel()
+        showsConfirmation = true
+        confirmationTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            showsConfirmation = false
         }
     }
 
-    /// Sucht den Song im MusicKit Catalog
-    private func findSongInCatalog(trackName: String, artist: String?) async {
+    // MARK: - Tick
+
+    private func tick() {
+        let snapshot = bridge.snapshot()
+
+        if snapshot.state != playerState {
+            Self.logger.info("Player state: \(String(describing: snapshot.state), privacy: .public)")
+            playerState = snapshot.state
+        }
+
+        let authorized = MusicAuthorization.currentStatus == .authorized
+        let authorizationChanged = authorized != wasAuthorized
+        wasAuthorized = authorized
+
+        guard let newTrack = snapshot.track else {
+            clearTrack()
+            return
+        }
+
+        if newTrack != track {
+            track = newTrack
+            startLookup(for: newTrack)
+        } else if authorizationChanged {
+            startLookup(for: newTrack)
+        }
+    }
+
+    private func clearTrack() {
+        guard track != nil else { return }
+        lookupTask?.cancel()
+        track = nil
+        currentSong = nil
+        isFavorited = false
+        isLookingUp = false
+    }
+
+    // MARK: - Katalogsuche
+
+    private func startLookup(for track: NowPlayingTrack) {
+        lookupTask?.cancel()
+        currentSong = nil
+        isFavorited = false
+
+        guard MusicAuthorization.currentStatus == .authorized else {
+            isLookingUp = false
+            return
+        }
+
+        isLookingUp = true
+        lookupTask = Task { [weak self] in
+            await self?.lookUp(track)
+        }
+    }
+
+    private func lookUp(_ lookedUpTrack: NowPlayingTrack) async {
+        var song: Song?
+        var favorited = false
         do {
-            // Hol den Track ID vor dem Suchen
-            let trackID = musicBridge.getCurrentTrackID()
-            
-            // Suchanfrage erstellen
-            var searchTerm = trackName
-            if let artist = artist {
-                searchTerm += " \(artist)"
-            }
-
-            print("🔍 Searching MusicKit catalog for: \(searchTerm)")
-
-            var searchRequest = MusicCatalogSearchRequest(term: searchTerm, types: [Song.self])
-            searchRequest.limit = 5
-
-            let response = try await searchRequest.response()
-
-            // Erst versuchen mit Track ID exakt zu matchen
-            var matchedSong: Song?
-            
-            if let trackID = trackID, !trackID.isEmpty {
-                print("🔑 Looking for exact match with track ID: \(trackID)")
-                matchedSong = response.songs.first { $0.id.rawValue == trackID }
-                
-                if matchedSong != nil {
-                    print("✅ Found exact match by track ID")
-                }
-            }
-            
-            // Falls keine ID-Match oder keine Track ID verfügbar, fallback zu strenger Attribut-Vergleich
-            if matchedSong == nil {
-                print("🔎 No exact ID match, trying attribute-based matching...")
-                matchedSong = findBestMatchingSong(
-                    in: response.songs,
-                    title: trackName,
-                    artist: artist
-                )
-            }
-            
-            if let song = matchedSong {
-                currentSong = song
-                print("✅ Found song: \(song.title) by \(song.artistName)")
-
-                // Favorite-Status prüfen
-                await checkFavoriteStatus(for: song)
-            } else {
-                print("⚠️ No song found in catalog for: \(searchTerm)")
-                currentSong = nil
-                isFavorited = false
+            var request = MusicCatalogSearchRequest(
+                term: "\(lookedUpTrack.title) \(lookedUpTrack.artist)",
+                types: [Song.self]
+            )
+            request.limit = 10
+            let response = try await request.response()
+            song = Self.bestMatch(in: response.songs, for: lookedUpTrack)
+            if let song {
+                favorited = await favoritesService.isFavorited(song: song)
             }
         } catch {
-            print("❌ Error searching for song: \(error.localizedDescription)")
-            print("⚠️ This may occur if MusicKit authorization is not granted")
-            // Non-fatal: continue without current song
-            currentSong = nil
-            isFavorited = false
-            // Don't abort playback monitoring - app can still function
+            Self.logger.error("Catalog search failed: \(error.localizedDescription, privacy: .public)")
         }
+
+        // Der Titel kann während der Anfrage gewechselt haben: dann gehört das Ergebnis nicht mehr hierher.
+        guard !Task.isCancelled, track == lookedUpTrack else { return }
+        currentSong = song
+        isFavorited = favorited
+        isLookingUp = false
     }
-    
-    /// Findet den besten passenden Song basierend auf mehreren Attributen
-    private func findBestMatchingSong(in songs: MusicItemCollection<Song>, title: String, artist: String?) -> Song? {
-        guard !songs.isEmpty else { return nil }
-        
-        var bestMatch: Song?
-        var bestScore: Double = 0
-        
+
+    // MARK: - Abgleich
+
+    /// Titel muss passen, bei bekanntem Künstler auch dieser. Album-Gleichheit entscheidet nur bei Gleichstand.
+    private static func bestMatch(in songs: MusicItemCollection<Song>, for track: NowPlayingTrack) -> Song? {
+        let title = normalize(track.title)
+        let artist = normalize(track.artist)
+        let album = normalize(track.album)
+
+        var best: (song: Song, score: Int)?
         for song in songs {
-            var score: Double = 0
-            
-            // Titel vergleichen (normalisiert)
-            let normalizedTitle = title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            let normalizedSongTitle = song.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            
-            if normalizedTitle == normalizedSongTitle {
-                score += 3
-            } else if normalizedSongTitle.contains(normalizedTitle) || normalizedTitle.contains(normalizedSongTitle) {
-                score += 1
-            }
-            
-            // Artist vergleichen (normalisiert)
-            if let artist = artist {
-                let normalizedArtist = artist.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-                let normalizedSongArtist = song.artistName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-                
-                if normalizedArtist == normalizedSongArtist {
-                    score += 2
-                } else if normalizedSongArtist.contains(normalizedArtist) || normalizedArtist.contains(normalizedSongArtist) {
-                    score += 1
-                }
-            } else {
-                // Wenn kein Artist angegeben, keine Änderung der Punktzahl
-            }
-            
-            // Album Bonus (wenn verfügbar)
-            if song.albumTitle != nil {
-                score += 0.5
-            }
-            
-            // Duration Bonus (wenn verfügbar)
-            if song.duration != nil {
-                score += 0.5
-            }
-            
-            if score > bestScore {
-                bestScore = score
-                bestMatch = song
+            let songTitle = normalize(song.title)
+            guard matches(songTitle, title) else { continue }
+
+            let songArtist = normalize(song.artistName)
+            if !artist.isEmpty, !matches(songArtist, artist) { continue }
+
+            var score = 0
+            if songTitle == title { score += 2 }
+            if !artist.isEmpty, songArtist == artist { score += 2 }
+            if !album.isEmpty, let songAlbum = song.albumTitle, normalize(songAlbum) == album { score += 1 }
+
+            if best == nil || score > best!.score {
+                best = (song, score)
             }
         }
-        
-        if bestScore > 0 {
-            print("🏆 Best matching song with score: \(bestScore)")
-            return bestMatch
-        }
-        
-        return nil
+        return best?.song
     }
 
-    /// Prüft den Favorite-Status für einen Song
-    /// Resilient to authorization failures - only checks if possible
-    private func checkFavoriteStatus(for song: Song) async {
-        do {
-            let favorited = try await favoritesService.isFavorited(song: song)
-            isFavorited = favorited
-        } catch {
-            // Non-fatal: log warning but don't abort
-            print("⚠️ Could not check favorite status: \(error.localizedDescription)")
-            print("⚠️ Note: This may occur if MusicKit authorization is not granted")
-            isFavorited = false
-            // Continue without favorite status - app can still function
-        }
+    /// Gleich oder einer enthält den anderen (z. B. „ – Remastered“).
+    private static func matches(_ a: String, _ b: String) -> Bool {
+        !a.isEmpty && !b.isEmpty && (a == b || a.contains(b) || b.contains(a))
     }
 
-    // MARK: - Public Helpers
-
-    /// Formatierte Song-Info für Display
-    var currentSongInfo: String? {
-        guard let song = currentSong else { return nil }
-        return "\(song.title) - \(song.artistName)"
-    }
-
-    /// Prüft ob ein Song gerade läuft
-    var hasSongPlaying: Bool {
-        return isPlaying && currentSong != nil
+    private static func normalize(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
