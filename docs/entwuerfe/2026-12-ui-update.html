@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>StarTune 1.2 – UI-Entwurf</title>
+<style>
+  :root { --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--font); background: #eceef2; color: #1d1d1f; padding: 32px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #6e6e73; font-size: 13px; margin: 0 0 28px; max-width: 900px; line-height: 1.45; }
+  .row { display: flex; gap: 28px; flex-wrap: wrap; margin-bottom: 36px; }
+  .scene { border-radius: 16px; padding: 0 0 28px; width: 340px; position: relative; overflow: hidden; }
+  .scene.light { background: linear-gradient(160deg, #b9cfe8, #e7d6c9); }
+  .scene.dark  { background: linear-gradient(160deg, #1f2a3a, #3a2d3b); }
+  .label { font-size: 12px; color: #6e6e73; margin: 0 0 8px 4px; font-weight: 600; }
+  /* Menüleiste */
+  .menubar { height: 26px; display: flex; justify-content: flex-end; align-items: center; gap: 14px; padding: 0 12px; font-size: 13px; }
+  .light .menubar { background: rgba(255,255,255,.45); color: #1d1d1f; }
+  .dark  .menubar { background: rgba(0,0,0,.35); color: #f5f5f7; }
+  .mbicon { width: 26px; height: 20px; border-radius: 5px; display: grid; place-items: center; }
+  .light .mbicon.active { background: rgba(0,0,0,.12); }
+  .dark  .mbicon.active { background: rgba(255,255,255,.2); }
+  /* Popover */
+  .panel { margin: 6px 10px 0 auto; width: 300px; border-radius: 14px; padding: 14px; backdrop-filter: blur(30px) saturate(1.6); }
+  .light .panel { background: rgba(246,246,248,.82); box-shadow: 0 0 0 .5px rgba(0,0,0,.18), 0 10px 30px rgba(0,0,0,.18); color: #1d1d1f; }
+  .dark  .panel { background: rgba(40,40,44,.78); box-shadow: 0 0 0 .5px rgba(255,255,255,.14), 0 10px 30px rgba(0,0,0,.5); color: #f5f5f7; }
+  .now { display: flex; gap: 12px; align-items: center; }
+  .art { width: 64px; height: 64px; border-radius: 8px; flex: none; background: linear-gradient(135deg, #f7a35c, #c8508a 55%, #5b4bc4); box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta  { font-size: 12px; opacity: .62; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .state { font-size: 11px; opacity: .55; margin-top: 4px; }
+  .primary { margin-top: 14px; width: 100%; height: 32px; border: 0; border-radius: 8px; font: 600 13px var(--font); display: flex; align-items: center; justify-content: center; gap: 6px; background: #0a84ff; color: #fff; }
+  .light .primary { background: #007aff; }
+  .done { margin-top: 14px; height: 32px; display: flex; align-items: center; justify-content: space-between; font-size: 13px; padding: 0 2px; }
+  .done b { font-weight: 600; display: flex; gap: 6px; align-items: center; }
+  .link { color: #007aff; font-size: 13px; background: none; border: 0; padding: 0; font-family: var(--font); }
+  .dark .link { color: #4da3ff; }
+  .sep { height: .5px; margin: 14px -14px 10px; }
+  .light .sep { background: rgba(0,0,0,.12); }
+  .dark .sep { background: rgba(255,255,255,.12); }
+  .foot { display: flex; justify-content: space-between; font-size: 13px; }
+  .foot span { opacity: .8; }
+  .foot kbd { font: 12px var(--font); opacity: .5; margin-left: 4px; }
+  .empty { text-align: center; padding: 10px 0 2px; }
+  .empty .ico { font-size: 28px; opacity: .45; }
+  .empty .t { font-size: 13px; font-weight: 600; margin-top: 6px; }
+  .empty .m { font-size: 12px; opacity: .62; margin-top: 4px; line-height: 1.4; }
+  svg.star { width: 15px; height: 15px; }
+  .yellow { fill: #ffc400; }
+  /* Einstellungen */
+  .win { width: 340px; border-radius: 12px; overflow: hidden; }
+  .light.win { background: #f2f2f4; box-shadow: 0 0 0 .5px rgba(0,0,0,.2), 0 12px 30px rgba(0,0,0,.18); }
+  .dark.win { background: #2a2a2d; color: #f5f5f7; box-shadow: 0 0 0 .5px rgba(255,255,255,.12), 0 12px 30px rgba(0,0,0,.5); }
+  .tb { height: 38px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; position: relative; }
+  .tb i { position: absolute; left: 12px; top: 13px; width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: 18px 0 0 #febc2e, 36px 0 0 #28c840; }
+  .grp { margin: 6px 16px 18px; border-radius: 10px; padding: 0 12px; }
+  .light .grp { background: #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.08); }
+  .dark .grp { background: #353538; }
+  .cell { display: flex; justify-content: space-between; align-items: center; height: 40px; font-size: 13px; }
+  .cell + .cell { border-top: .5px solid rgba(128,128,128,.25); }
+  .sw { width: 32px; height: 19px; border-radius: 10px; background: #34c759; position: relative; }
+  .sw::after { content: ""; position: absolute; right: 2px; top: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; }
+  .muted { opacity: .55; }
+  .notes { max-width: 980px; font-size: 13px; line-height: 1.55; color: #3a3a3c; }
+  .notes h2 { font-size: 15px; margin: 8px 0 6px; }
+  .notes li { margin-bottom: 3px; }
+</style>
+</head>
+<body>
+<h1>StarTune 1.2 – Entwurf Menüleisten-Fenster</h1>
+<p class="sub">Vorbild: macOS-Systemmuster für Menüleisten-Extras (Kontrollzentrum, „Now Playing“-Modul). Ein Fenster, eine Hauptaktion. Cover kommt aus MusicKit (<code>Song.artwork</code>), Stern statt Herz wie in Apple Music. Hell links, dunkel rechts.</p>
+
+<!-- Zustand 1: Song läuft, noch kein Favorit -->
+<div class="label">1 · Song läuft, noch kein Favorit</div>
+<div class="row">
+  <div class="scene light">
+    <div class="menubar"><span>Wi-Fi</span><div class="mbicon active"><svg class="star" viewBox="0 0 24 24"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg></div><span>Do 10. Dez. 15:42</span></div>
+    <div class="panel">
+      <div class="now"><div class="art"></div><div style="min-width:0"><div class="title">Midnight City</div><div class="meta">M83 · Hurry Up, We’re Dreaming</div></div></div>
+      <button class="primary"><svg class="star" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg>Zu Favoriten hinzufügen</button>
+      <div class="sep"></div>
+      <div class="foot"><button class="link">Einstellungen …</button><span>Beenden<kbd>⌘Q</kbd></span></div>
+    </div>
+  </div>
+  <div class="scene dark">
+    <div class="menubar"><span>Wi-Fi</span><div class="mbicon active"><svg class="star" viewBox="0 0 24 24" fill="#fff"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg></div><span>Do 10. Dez. 15:42</span></div>
+    <div class="panel">
+      <div class="now"><div class="art"></div><div style="min-width:0"><div class="title">Midnight City</div><div class="meta">M83 · Hurry Up, We’re Dreaming</div></div></div>
+      <button class="primary"><svg class="star" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg>Zu Favoriten hinzufügen</button>
+      <div class="sep"></div>
+      <div class="foot"><button class="link">Einstellungen …</button><span>Beenden<kbd>⌘Q</kbd></span></div>
+    </div>
+  </div>
+</div>
+
+<!-- Zustand 2: Favorit -->
+<div class="label">2 · Song ist Favorit (Entfernen nur als Textlink) · pausiert</div>
+<div class="row">
+  <div class="scene light">
+    <div class="menubar"><span>Wi-Fi</span><div class="mbicon active"><svg class="star" viewBox="0 0 24 24"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg></div><span>Do 10. Dez. 15:42</span></div>
+    <div class="panel">
+      <div class="now"><div class="art"></div><div style="min-width:0"><div class="title">Midnight City</div><div class="meta">M83 · Hurry Up, We’re Dreaming</div><div class="state">Pausiert</div></div></div>
+      <div class="done"><b><svg class="star yellow" viewBox="0 0 24 24"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg>In deinen Favoriten</b><button class="link">Entfernen</button></div>
+      <div class="sep"></div>
+      <div class="foot"><button class="link">Einstellungen …</button><span>Beenden<kbd>⌘Q</kbd></span></div>
+    </div>
+  </div>
+  <div class="scene dark">
+    <div class="menubar"><span>Wi-Fi</span><div class="mbicon active"><svg class="star" viewBox="0 0 24 24" fill="#fff"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg></div><span>Do 10. Dez. 15:42</span></div>
+    <div class="panel">
+      <div class="now"><div class="art"></div><div style="min-width:0"><div class="title">Midnight City</div><div class="meta">M83 · Hurry Up, We’re Dreaming</div><div class="state">Pausiert</div></div></div>
+      <div class="done"><b><svg class="star yellow" viewBox="0 0 24 24"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg>In deinen Favoriten</b><button class="link">Entfernen</button></div>
+      <div class="sep"></div>
+      <div class="foot"><button class="link">Einstellungen …</button><span>Beenden<kbd>⌘Q</kbd></span></div>
+    </div>
+  </div>
+</div>
+
+<!-- Zustand 3 + 4: leer / Zugriff -->
+<div class="label">3 · Nichts läuft &nbsp;&nbsp;·&nbsp;&nbsp; 4 · Zugriff fehlt (dunkel)</div>
+<div class="row">
+  <div class="scene light">
+    <div class="menubar"><span>Wi-Fi</span><div class="mbicon active"><svg class="star" viewBox="0 0 24 24" fill="none" stroke="#1d1d1f" stroke-width="2"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg></div><span>Do 10. Dez. 15:42</span></div>
+    <div class="panel">
+      <div class="empty"><div class="ico">♪</div><div class="t">Gerade läuft nichts</div><div class="m">Starte einen Song in Musik, dann kannst du ihn hier mit einem Klick favorisieren.</div></div>
+      <button class="primary">Musik öffnen</button>
+      <div class="sep"></div>
+      <div class="foot"><button class="link">Einstellungen …</button><span>Beenden<kbd>⌘Q</kbd></span></div>
+    </div>
+  </div>
+  <div class="scene dark">
+    <div class="menubar"><span>Wi-Fi</span><div class="mbicon active"><svg class="star" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M12 2l3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6z"/></svg></div><span>Do 10. Dez. 15:42</span></div>
+    <div class="panel">
+      <div class="empty"><div class="ico">★</div><div class="t">Zugriff auf Apple Music fehlt</div><div class="m">Ohne Zugriff kann StarTune keine Songs zu deinen Favoriten hinzufügen.</div></div>
+      <button class="primary">Zugriff erlauben</button>
+      <div class="sep"></div>
+      <div class="foot"><button class="link">Einstellungen …</button><span>Beenden<kbd>⌘Q</kbd></span></div>
+    </div>
+  </div>
+</div>
+
+<!-- Einstellungen -->
+<div class="label">5 · Einstellungen (Systemfenster, gruppiertes Formular)</div>
+<div class="row">
+  <div class="win light"><div class="tb"><i></i>Einstellungen</div>
+    <div class="grp"><div class="cell">Beim Anmelden starten<div class="sw"></div></div></div>
+    <div class="grp"><div class="cell"><span>Version</span><span class="muted">1.2 (6)</span></div></div>
+  </div>
+  <div class="win dark"><div class="tb"><i></i>Einstellungen</div>
+    <div class="grp"><div class="cell">Beim Anmelden starten<div class="sw"></div></div></div>
+    <div class="grp"><div class="cell"><span>Version</span><span class="muted">1.2 (6)</span></div></div>
+  </div>
+</div>
+
+<div class="notes">
+  <h2>Was sich gegenüber 1.1 ändert</h2>
+  <ul>
+    <li>Cover, Titel und Künstler · Album als eine Zeile statt drei grauer Textzeilen; „Now Playing“-Überschrift und grüner Statuspunkt fallen weg (das Menüleisten-Symbol zeigt den Zustand schon).</li>
+    <li>Eine Hauptaktion: „Zu Favoriten hinzufügen“ gefüllt. Ist der Song schon Favorit, steht dort ein Status mit „Entfernen“ als Textlink, kein zweiter Button.</li>
+    <li>Fester 280-pt-Rahmen mit Leerraum fällt weg; das Fenster wächst mit dem Inhalt.</li>
+    <li>Leerer Zustand mit genau einem Knopf („Musik öffnen“), Zugriffs-Zustand mit Begründung.</li>
+    <li>Menüleisten-Symbol: Umriss-Stern = nichts läuft, gefüllter Stern = Song läuft. Kurzes Häkchen-Feedback nach dem Favorisieren statt Farbwechsel (Menüleisten-Symbole sind einfarbig, die bisherige Gelb/Grau-Färbung greift dort nicht).</li>
+    <li>Einstellungen als echtes SwiftUI-Einstellungsfenster, alle Texte deutsch und englisch.</li>
+  </ul>
+</div>
+</body>
+</html>

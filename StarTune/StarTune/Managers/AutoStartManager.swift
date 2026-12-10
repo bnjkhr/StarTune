@@ -5,38 +5,31 @@
 //  Created on 2025-11-18.
 //
 
-import Foundation
 import ServiceManagement
 
-/// Manages the app's autostart functionality using ServiceManagement.
-///
-/// This manager provides methods to enable, disable, and check the autostart status.
-/// It uses the modern `SMAppService.mainApp` API available in macOS 13.0+.
-class AutoStartManager {
+/// Kapselt „Beim Anmelden starten“ über `SMAppService.mainApp`.
+/// Die Quelle der Wahrheit ist immer der Systemstatus, nicht eine eigene Einstellung.
+struct AutoStartManager {
+    var status: SMAppService.Status {
+        SMAppService.mainApp.status
+    }
 
-    /// Enables or disables autostart for the app.
-    /// - Parameter enabled: `true` to enable autostart, `false` to disable it.
-    func setAutoStart(enabled: Bool) {
-        do {
-            if enabled {
-                if SMAppService.mainApp.status == .enabled {
-                    print("✅ Autostart is already enabled")
-                } else {
-                    try SMAppService.mainApp.register()
-                    print("✅ Successfully enabled autostart")
-                }
-            } else {
-                try SMAppService.mainApp.unregister()
-                print("✅ Successfully disabled autostart")
-            }
-        } catch {
-            print("❌ Failed to set autostart: \(error.localizedDescription)")
+    /// `true`, auch wenn das System noch die Bestätigung in den Systemeinstellungen abwartet.
+    var isRegistered: Bool {
+        status == .enabled || status == .requiresApproval
+    }
+
+    func setEnabled(_ enabled: Bool) throws {
+        if enabled {
+            guard !isRegistered else { return }
+            try SMAppService.mainApp.register()
+        } else {
+            guard status != .notRegistered else { return }
+            try SMAppService.mainApp.unregister()
         }
     }
 
-    /// Checks if autostart is currently enabled.
-    /// - Returns: `true` if autostart is enabled, `false` otherwise.
-    func isAutoStartEnabled() -> Bool {
-        return SMAppService.mainApp.status == .enabled
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 }

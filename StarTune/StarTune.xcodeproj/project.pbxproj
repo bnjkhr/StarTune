@@ -8,10 +8,12 @@
 
 /* Begin PBXBuildFile section */
 		AD0F137A2EAC196300D27FA5 /* MusadoraKit in Frameworks */ = {isa = PBXBuildFile; productRef = AD0F13792EAC196300D27FA5 /* MusadoraKit */; };
+		AD61074A2ECCE60E00E1B44F /* icon_starTune.icon in Resources */ = {isa = PBXBuildFile; fileRef = AD6107492ECCE60E00E1B44F /* icon_starTune.icon */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		AD0F13522EAC190900D27FA5 /* StarTune.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = StarTune.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD6107492ECCE60E00E1B44F /* icon_starTune.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = icon_starTune.icon; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -52,6 +54,7 @@
 			children = (
 				AD0F13542EAC190900D27FA5 /* StarTune */,
 				AD0F13532EAC190900D27FA5 /* Products */,
+				AD6107492ECCE60E00E1B44F /* icon_starTune.icon */,
 			);
 			sourceTree = "<group>";
 		};
@@ -105,7 +108,7 @@
 				};
 			};
 			buildConfigurationList = AD0F134D2EAC190900D27FA5 /* Build configuration list for PBXProject "StarTune" */;
-			developmentRegion = de;
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
@@ -132,6 +135,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AD61074A2ECCE60E00E1B44F /* icon_starTune.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -275,13 +279,14 @@
 		AD0F135E2EAC190A00D27FA5 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = icon_starTune;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = StarTune/StarTune.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_TEAM = 5N2YD2P2G5;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -303,7 +308,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.benkohler.StarTune;
 				PRODUCT_NAME = StarTune;
 				REGISTER_APP_GROUPS = YES;
@@ -319,13 +324,14 @@
 		AD0F135F2EAC190A00D27FA5 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = icon_starTune;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = StarTune/StarTune.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_TEAM = 5N2YD2P2G5;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -347,7 +353,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.benkohler.StarTune;
 				PRODUCT_NAME = StarTune;
 				REGISTER_APP_GROUPS = YES;
@@ -388,8 +394,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/rryam/MusadoraKit";
 			requirement = {
-				branch = main;
-				kind = branch;
+				kind = revision;
+				revision = bc0ba820304a41fd844d37b80bf180cf2bfed7e4;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

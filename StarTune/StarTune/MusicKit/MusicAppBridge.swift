@@ -5,160 +5,191 @@
 //  Created on 2025-10-24.
 //
 
-import Combine
 import Foundation
-import MusicKit
-import ScriptingBridge
+import OSLog
 
-/// Bridge zur Music.app via ScriptingBridge
-/// Diese Klasse ermöglicht den Zugriff auf den aktuell spielenden Song der System Music.app
-@MainActor
-class MusicAppBridge: ObservableObject {
-    @Published var currentTrackName: String?
-    @Published var currentArtist: String?
-    @Published var isPlaying = false
+/// Wiedergabezustand von Music.app. „Nicht gestartet“ zählt als `stopped`, Spulen als `playing`.
+nonisolated enum PlayerState: Equatable {
+    case playing
+    case paused
+    case stopped
+}
 
-    private var musicApp: SBApplication?
+/// Der Titel, den Music.app gerade geladen hat (Angaben aus Music.app, nicht aus dem Katalog).
+nonisolated struct NowPlayingTrack: Equatable {
+    let title: String
+    let artist: String
+    let album: String
+    /// Radio oder Stream: nicht im Katalog und nicht favorisierbar.
+    var isStream = false
+}
 
-    init() {
-        print("🎵 MusicAppBridge initializing...")
-        // Verbindung zur Music.app herstellen
-        if let app = SBApplication(bundleIdentifier: "com.apple.Music") {
-            self.musicApp = app
-            print("✅ Connected to Music.app")
-        } else {
-            print("⚠️ Could not connect to Music.app")
-        }
-    }
+/// Momentaufnahme aus Music.app.
+nonisolated struct NowPlayingSnapshot: Equatable {
+    let state: PlayerState
+    let track: NowPlayingTrack?
+    /// Der Nutzer hat StarTune die Automation für Musik verweigert (-1743/-1744).
+    var automationDenied = false
 
-    /// Aktualisiert den Playback Status aus Music.app
-    func updatePlaybackState() {
-        guard musicApp != nil else {
-            print("❌ No Music.app connection")
-            isPlaying = false
-            currentTrackName = nil
-            currentArtist = nil
-            return
-        }
+    static let stopped = NowPlayingSnapshot(state: .stopped, track: nil)
+    static let denied = NowPlayingSnapshot(state: .stopped, track: nil, automationDenied: true)
+}
 
-        // Direkter Zugriff auf Music.app ohne vorherigen Check
-        // Der "try" Block fängt alle Fehler ab (auch wenn nicht läuft)
-        let script = """
+/// Liest per AppleScript, was Music.app gerade abspielt.
+///
+/// Das Skript wird einmal kompiliert und ausschließlich auf einer eigenen seriellen Queue ausgeführt,
+/// damit ein hängendes Music.app oder ein offener Automation-Dialog die App nicht einfriert.
+nonisolated final class MusicAppBridge: @unchecked Sendable {
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.benkohler.StarTune",
+        category: "MusicAppBridge"
+    )
+
+    /// ASCII 31 (Unit Separator) kommt in Titeln praktisch nie vor, anders als `|`.
+    private static let separator = Character(UnicodeScalar(31))
+
+    private static let source = """
+        on txt(v)
+            if v is missing value then return ""
+            try
+                return v as text
+            on error
+                return ""
+            end try
+        end txt
+
+        set sep to character id 31
+        if application "Music" is not running then return "stopped"
+        with timeout of 3 seconds
             tell application "Music"
                 try
-                    if it is running then
-                        if player state is playing then
-                            set trackName to name of current track
-                            set trackArtist to artist of current track
-                            return trackName & "|" & trackArtist & "|playing"
-                        else if player state is paused then
-                            return "||paused"
-                        else
-                            return "||stopped"
-                        end if
-                    else
-                        return "||notrunning"
+                    set s to player state
+                    set playerStatus to "stopped"
+                    if s is playing or s is fast forwarding or s is rewinding then set playerStatus to "playing"
+                    if s is paused then set playerStatus to "paused"
+                    if playerStatus is "stopped" then return "stopped"
+                    set entryKind to "track"
+                    set n to ""
+                    set a to ""
+                    set al to ""
+                    try
+                        set t to current track
+                        try
+                            if class of t is URL track then set entryKind to "stream"
+                        end try
+                        try
+                            set v to name of t
+                            set n to my txt(v)
+                        end try
+                        try
+                            set v to artist of t
+                            set a to my txt(v)
+                        end try
+                        try
+                            set v to album of t
+                            set al to my txt(v)
+                        end try
+                        -- Gestreamte Apple-Music-Titel können ebenfalls URL-Tracks sein; Sender haben kein Album.
+                        if entryKind is "stream" and al is not "" then set entryKind to "track"
+                    on error
+                        set entryKind to "stream"
+                    end try
+                    if entryKind is "stream" then
+                        try
+                            set v to current stream title
+                            set streamTitle to my txt(v)
+                            if streamTitle is not "" then set n to streamTitle
+                        end try
                     end if
-                on error errMsg
-                    return "||error:" & errMsg
+                    return playerStatus & sep & entryKind & sep & n & sep & a & sep & al
+                on error errMsg number errNum
+                    return "error" & sep & errNum & sep & errMsg
                 end try
             end tell
-            """
+        end timeout
+        """
 
-        if let result = runAppleScript(script) {
-            print("📝 AppleScript result: '\(result)'")
+    private let queue = DispatchQueue(label: "com.benkohler.StarTune.music-bridge", qos: .utility)
+    // Nur von `queue` aus benutzt.
+    private var compiled: NSAppleScript?
+    private var lastError: String?
 
-            let parts = result.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
-
-            if parts.count >= 3 {
-                let name = String(parts[0])
-                let artist = String(parts[1])
-                let state = String(parts[2])
-
-                if state.starts(with: "error:") {
-                    print("❌ AppleScript error in Music.app: \(state)")
-                    isPlaying = false
-                    currentTrackName = nil
-                    currentArtist = nil
-                    return
-                }
-
-                currentTrackName = name.isEmpty ? nil : name
-                currentArtist = artist.isEmpty ? nil : artist
-                isPlaying = (state == "playing")
-
-                if isPlaying {
-                    print("🎵 Now playing: \(name) - \(artist)")
-                } else if state == "paused" {
-                    print("⏸️ Music paused")
-                } else if state == "stopped" {
-                    print("⏹️ Music stopped")
-                } else if state == "notrunning" {
-                    print("ℹ️ Music.app not running")
-                }
-            } else {
-                print("⚠️ Unexpected AppleScript result format: \(result)")
-                isPlaying = false
-                currentTrackName = nil
-                currentArtist = nil
+    /// Fragt Music.app ab, ohne den Aufrufer zu blockieren.
+    func snapshot() async -> NowPlayingSnapshot {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.readSnapshot())
             }
-        } else {
-            print("❌ AppleScript returned nil")
-            isPlaying = false
-            currentTrackName = nil
-            currentArtist = nil
         }
     }
 
-    /// Holt die aktuelle Track ID für MusicKit
-    func getCurrentTrackID() -> String? {
-        let script = """
-            tell application "Music"
-                if it is running and player state is playing then
-                    try
-                        get persistent ID of current track
-                    on error
-                        return ""
-                    end try
-                else
-                    return ""
-                end if
-            end tell
-            """
+    // MARK: - Auf der Queue
 
-        return runAppleScript(script)
-    }
-
-    /// Führt ein AppleScript aus und gibt das Ergebnis zurück
-    private func runAppleScript(_ source: String) -> String? {
-        var error: NSDictionary?
-
-        if let scriptObject = NSAppleScript(source: source) {
-            let output = scriptObject.executeAndReturnError(&error)
-
-            if let error = error {
-                let errorNumber = error["NSAppleScriptErrorNumber"] as? Int ?? 0
-                let errorMessage = error["NSAppleScriptErrorMessage"] as? String ?? "Unknown error"
-
-                // Log alle Fehler für Debugging
-                print("⚠️ AppleScript Error \(errorNumber): \(errorMessage)")
-
-                return nil
+    private func readSnapshot() -> NowPlayingSnapshot {
+        if compiled == nil {
+            let script = NSAppleScript(source: Self.source)
+            var compileError: NSDictionary?
+            script?.compileAndReturnError(&compileError)
+            if let compileError {
+                logFailure("AppleScript compile error: \(compileError)")
+                return .stopped
             }
-
-            return output.stringValue
+            compiled = script
+        }
+        guard let compiled else {
+            logFailure("Could not create AppleScript object")
+            return .stopped
         }
 
-        print("❌ Could not create NSAppleScript object")
-        return nil
+        var errorInfo: NSDictionary?
+        let output = compiled.executeAndReturnError(&errorInfo)
+
+        if let errorInfo {
+            let number = errorInfo["NSAppleScriptErrorNumber"] as? Int ?? 0
+            let message = errorInfo["NSAppleScriptErrorMessage"] as? String ?? "unknown"
+            logFailure("AppleScript error \(number): \(message)")
+            return Self.isDenied(number) ? .denied : .stopped
+        }
+
+        guard let text = output.stringValue else {
+            logFailure("AppleScript returned no text")
+            return .stopped
+        }
+
+        let parts = text.split(separator: Self.separator, omittingEmptySubsequences: false).map(String.init)
+        switch parts.first {
+        case "playing", "paused":
+            guard parts.count >= 5 else {
+                logFailure("Unexpected AppleScript result with \(parts.count) fields")
+                return .stopped
+            }
+            lastError = nil
+            let isStream = parts[1] == "stream"
+            guard isStream || !parts[2].isEmpty else {
+                logFailure("Track without title")
+                return .stopped
+            }
+            return NowPlayingSnapshot(
+                state: parts[0] == "playing" ? .playing : .paused,
+                track: NowPlayingTrack(title: parts[2], artist: parts[3], album: parts[4], isStream: isStream)
+            )
+        case "error":
+            let number = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+            logFailure("Music.app error \(parts.dropFirst().joined(separator: ": "))")
+            return Self.isDenied(number) ? .denied : .stopped
+        default:
+            lastError = nil
+            return .stopped
+        }
     }
 
-    /// Gibt formatierte Track-Info zurück
-    var currentTrackInfo: String? {
-        guard let name = currentTrackName else { return nil }
-        if let artist = currentArtist {
-            return "\(name) - \(artist)"
-        }
-        return name
+    private static func isDenied(_ number: Int) -> Bool {
+        number == -1743 || number == -1744
+    }
+
+    private func logFailure(_ message: String) {
+        guard message != lastError else { return }
+        lastError = message
+        Self.logger.error("\(message, privacy: .public)")
     }
 }

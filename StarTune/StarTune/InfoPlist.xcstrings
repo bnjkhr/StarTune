@@ -1,0 +1,40 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSAppleEventsUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StarTune needs to communicate with Music.app to detect currently playing songs."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StarTune muss mit Musik kommunizieren, um den laufenden Song zu erkennen."
+          }
+        }
+      }
+    },
+    "NSAppleMusicUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StarTune needs access to Apple Music to add songs to your favorites."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StarTune braucht Zugriff auf Apple Music, um Songs zu deinen Favoriten hinzuzufügen."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

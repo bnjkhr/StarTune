@@ -5,50 +5,80 @@
 //  Created on 2025-11-18.
 //
 
+import AppKit
+import ServiceManagement
 import SwiftUI
 
-/// A view that provides app settings, including the option to launch at login.
-///
-/// This view contains a toggle that allows users to enable or disable the app's
-/// autostart functionality. The setting is persisted using `@AppStorage`.
+/// Einstellungen: „Beim Anmelden starten“ (Systemstatus) und Version.
 struct SettingsView: View {
-    /// Controls the "Launch at Login" setting, persisted in `UserDefaults`.
-    ///
-    /// When this property changes, the `AutoStartManager` is responsible for
-    /// enabling or disabling the autostart functionality.
-    @AppStorage("launchAtLogin") private var launchAtLogin = false
+    private let autoStart = AutoStartManager()
 
-    /// The manager responsible for handling autostart logic.
-    private let autoStartManager = AutoStartManager()
+    @State private var launchAtLogin = false
+    @State private var needsApproval = false
+    @State private var errorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Settings")
-                .font(.title2)
-                .fontWeight(.bold)
+        Form {
+            Section {
+                Toggle("Launch at Login", isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { setLaunchAtLogin($0) }
+                ))
 
-            // Launch at Login Toggle
-            Toggle("Launch at Login", isOn: $launchAtLogin)
-                .onChange(of: launchAtLogin) { _, newValue in
-                    autoStartManager.setAutoStart(enabled: newValue)
+                if needsApproval {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Confirm StarTune in System Settings under Login Items.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Open Login Items") {
+                            autoStart.openLoginItemsSettings()
+                        }
+                        .buttonStyle(.link)
+                    }
                 }
 
-            Spacer()
-
-            // Close Button
-            HStack {
-                Spacer()
-                Button("Close") {
-                    NSApplication.shared.keyWindow?.close()
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
             }
+
+            Section {
+                LabeledContent("Version", value: versionText)
+            }
         }
-        .padding()
-        .frame(width: 300, height: 150)
-        .onAppear {
-            // Sync the toggle with the actual autostart status on appear.
-            launchAtLogin = autoStartManager.isAutoStartEnabled()
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .frame(width: 340)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
         }
+    }
+
+    private var versionText: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+
+    private func refresh() {
+        launchAtLogin = autoStart.isRegistered
+        needsApproval = autoStart.status == .requiresApproval
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try autoStart.setEnabled(enabled)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        // Zeigt immer den echten Systemstatus, auch wenn das Umschalten fehlschlug.
+        refresh()
     }
 }
 
