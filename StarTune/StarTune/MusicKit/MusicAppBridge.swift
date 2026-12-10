@@ -121,6 +121,17 @@ nonisolated final class MusicAppBridge: @unchecked Sendable {
                         if (name of t) is not expectedName then return false
                         if (artist of t) is not expectedArtist then return false
                         set favorited of t to wanted
+                        -- Gestreamte Titel sind eigene Objekte; „Lieblingstitel“ zeigt die Kopie in der
+                        -- Mediathek. Beim Entfernen auch die passende Kopie (gleiche Dauer ±3 s) ändern.
+                        if wanted is false then
+                            try
+                                set d to duration of t
+                                repeat with x in (tracks of library playlist 1 whose name is expectedName and artist is expectedArtist and favorited is true)
+                                    set dx to duration of x
+                                    if dx - d < 3 and d - dx < 3 then set favorited of x to false
+                                end repeat
+                            end try
+                        end if
                         return true
                     end tell
                 end timeout
