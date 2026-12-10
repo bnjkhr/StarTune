@@ -109,10 +109,48 @@ nonisolated final class MusicAppBridge: @unchecked Sendable {
         end timeout
         """
 
+    /// Setzt `favorited` des aktuellen Titels, aber nur, wenn Name und Interpret noch stimmen.
+    /// Die Werte kommen als Parameter an, nie per String-Interpolation im Quelltext.
+    private static let favoriteSource = """
+        on setFav(wanted, expectedName, expectedArtist)
+            try
+                if application "Music" is not running then return false
+                with timeout of 3 seconds
+                    tell application "Music"
+                        set t to current track
+                        if (name of t) is not expectedName then return false
+                        if (artist of t) is not expectedArtist then return false
+                        set favorited of t to wanted
+                        return true
+                    end tell
+                end timeout
+            on error
+                return false
+            end try
+        end setFav
+        """
+
+    // FourCC-Konstanten der Subroutinen-Events (in Swift nicht importiert).
+    private static let suiteClass = AEEventClass(0x6173_6372)  // 'ascr'
+    private static let subroutineEvent = AEEventID(0x7073_6272)  // 'psbr'
+    private static let subroutineNameKey = AEKeyword(0x736E_616D)  // 'snam'
+
     private let queue = DispatchQueue(label: "com.benkohler.StarTune.music-bridge", qos: .utility)
     // Nur von `queue` aus benutzt.
     private var compiled: NSAppleScript?
+    private var compiledFavorite: NSAppleScript?
     private var lastError: String?
+
+    /// Setzt oder entfernt den Favoriten direkt in Music.app, damit die Änderung sofort sichtbar ist.
+    /// Gibt `true` zurück, wenn Music.app den Wert gesetzt hat. Titel und Interpret müssen zum
+    /// aktuellen Titel in Music.app passen, sonst bleibt alles unverändert.
+    func setFavorited(_ value: Bool, title: String, artist: String) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.writeFavorited(value, title: title, artist: artist))
+            }
+        }
+    }
 
     /// Fragt Music.app ab, ohne den Aufrufer zu blockieren.
     func snapshot() async -> NowPlayingSnapshot {
@@ -181,6 +219,47 @@ nonisolated final class MusicAppBridge: @unchecked Sendable {
             lastError = nil
             return .stopped
         }
+    }
+
+    private func writeFavorited(_ value: Bool, title: String, artist: String) -> Bool {
+        if compiledFavorite == nil {
+            let script = NSAppleScript(source: Self.favoriteSource)
+            var compileError: NSDictionary?
+            script?.compileAndReturnError(&compileError)
+            if let compileError {
+                logFailure("AppleScript compile error (favorite): \(compileError)")
+                return false
+            }
+            compiledFavorite = script
+        }
+        guard let compiledFavorite else {
+            logFailure("Could not create AppleScript object (favorite)")
+            return false
+        }
+
+        let event = NSAppleEventDescriptor(
+            eventClass: Self.suiteClass,
+            eventID: Self.subroutineEvent,
+            targetDescriptor: NSAppleEventDescriptor.currentProcess(),
+            returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID)
+        )
+        event.setParam(NSAppleEventDescriptor(string: "setfav"), forKeyword: Self.subroutineNameKey)
+        let parameters = NSAppleEventDescriptor.list()
+        parameters.insert(NSAppleEventDescriptor(boolean: value), at: 1)
+        parameters.insert(NSAppleEventDescriptor(string: title), at: 2)
+        parameters.insert(NSAppleEventDescriptor(string: artist), at: 3)
+        event.setParam(parameters, forKeyword: AEKeyword(keyDirectObject))
+
+        var errorInfo: NSDictionary?
+        let result = compiledFavorite.executeAppleEvent(event, error: &errorInfo)
+        if let errorInfo {
+            let number = errorInfo["NSAppleScriptErrorNumber"] as? Int ?? 0
+            let message = errorInfo["NSAppleScriptErrorMessage"] as? String ?? "unknown"
+            logFailure("AppleScript error (favorite) \(number): \(message)")
+            return false
+        }
+        return result.booleanValue
     }
 
     private static func isDenied(_ number: Int) -> Bool {
