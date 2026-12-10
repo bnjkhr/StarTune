@@ -35,12 +35,18 @@ final class FavoritesService {
         }
     }
 
-    func removeFromFavorites(song: Song) async throws {
+    /// Entfernt den Favoriten zuerst direkt in Music.app (nur wenn dort noch derselbe Titel läuft),
+    /// damit er sofort verschwindet. Danach wird die Bewertung gelöscht. Hat Music.app den Wert
+    /// gesetzt, ist ein Fehler beim Löschen der Bewertung unerheblich.
+    func removeFromFavorites(song: Song, track: NowPlayingTrack, bridge: MusicAppBridge) async throws {
         try ensureAuthorized()
+        let removedInMusic = await bridge.setFavorited(false, title: track.title, artist: track.artist)
         do {
             _ = try await MCatalog.deleteRating(for: song)
         } catch {
-            throw FavoritesError.requestFailed
+            if !removedInMusic {
+                throw FavoritesError.requestFailed
+            }
         }
     }
 

@@ -317,7 +317,7 @@ struct MenuBarView: View {
                 if adding {
                     try await favoritesService.addToFavorites(song: song)
                 } else {
-                    try await favoritesService.removeFromFavorites(song: song)
+                    try await favoritesService.removeFromFavorites(song: song, track: track, bridge: playbackMonitor.bridge)
                 }
                 // Ein Ergebnis für einen inzwischen gewechselten Titel darf den neuen nicht berühren.
                 if playbackMonitor.track == track {

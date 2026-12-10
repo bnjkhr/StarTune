@@ -33,7 +33,7 @@ final class PlaybackMonitor: ObservableObject {
         category: "PlaybackMonitor"
     )
 
-    private let bridge = MusicAppBridge()
+    let bridge = MusicAppBridge()
     private let favoritesService = FavoritesService()
     private var timer: Timer?
     private var lookupTask: Task<Void, Never>?
