@@ -9,7 +9,12 @@ import Foundation
 import MusadoraKit
 import MusicKit
 
-/// Favoriten laufen in Apple Music über Bewertungen: „Favorit“ ist die frühere „Love“-Bewertung (`.like`).
+/// Favoriten in Apple Music.
+///
+/// Hinzufügen läuft über den Favoriten-Endpunkt (`/me/favorites`): Nur dann zeigt Musik den Titel
+/// sofort unter „Lieblingstitel“. Eine reine Bewertung (`.like`) übernimmt Musik erst nach einem
+/// Neustart, deshalb dient sie nur als Rückfall. Status und Entfernen laufen über die Bewertung,
+/// weil die API kein Lesen oder Löschen von Favoriten anbietet.
 final class FavoritesService {
 
     /// Prüft, ob ein Song favorisiert ist. Ein Fehler (z. B. 404 ohne Bewertung) gilt als „nicht favorisiert“.
@@ -20,6 +25,9 @@ final class FavoritesService {
 
     func addToFavorites(song: Song) async throws {
         try ensureAuthorized()
+        if (try? await MCatalog.favorite(song: song)) == true {
+            return
+        }
         do {
             _ = try await MCatalog.addRating(for: song, rating: .like)
         } catch {
